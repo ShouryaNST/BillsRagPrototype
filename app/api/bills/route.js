@@ -1,14 +1,15 @@
 import * as cheerio from "cheerio";
 
 export async function GET(request) {
-  const { searchParams } = new URL(request.url);
-  const page = parseInt(searchParams.get('page') || '1');
-  const limit = parseInt(searchParams.get('limit') || '10');
-  const search = searchParams.get('search') || '';
-
   const baseUrl = "https://prsindia.org";
   const url = `${baseUrl}/billtrack/`;
   
+  // Get pagination parameters from URL
+  const { searchParams } = new URL(request.url);
+  const page = parseInt(searchParams.get('page') || '1');
+  const limit = parseInt(searchParams.get('limit') || '10');
+  const skip = (page - 1) * limit;
+
   try {
     const response = await fetch(url, { cache: "no-store" });
     const body = await response.text();
@@ -31,64 +32,53 @@ export async function GET(request) {
       }
     });
 
-    // Filter bills based on search term
-    if (search) {
-      allBills = allBills.filter(bill => 
-        bill.title.toLowerCase().includes(search.toLowerCase())
-      );
+    // Step 2: Get only the bills for current page
+    const paginatedBills = allBills.slice(skip, skip + limit);
+
+    // Step 3: Fetch PDFs only for the current page bills
+    for (let bill of paginatedBills) {
+      try {
+        const res = await fetch(bill.link);
+        const html = await res.text();
+        const $$ = cheerio.load(html);
+
+        const pdfLink = $$("a[href$='.pdf']").attr("href");
+        if (pdfLink) {
+          bill.pdf = pdfLink.startsWith("http") ? pdfLink : baseUrl + pdfLink;
+        }
+      } catch (err) {
+        console.error(`Error fetching ${bill.link}:`, err);
+      }
     }
 
-    // Calculate pagination
     const totalBills = allBills.length;
-    const totalPages = Math.ceil(totalBills / limit);
-    const startIndex = (page - 1) * limit;
-    const endIndex = startIndex + limit;
-    const paginatedBills = allBills.slice(startIndex, endIndex);
+    const hasMore = skip + limit < totalBills;
 
-    // Step 2: Fetch PDF links only for the current page bills
-    const billsWithPdfs = await Promise.all(
-      paginatedBills.map(async (bill) => {
-        try {
-          const res = await fetch(bill.link);
-          const html = await res.text();
-          const $$ = cheerio.load(html);
-
-          const pdfLink = $$("a[href$='.pdf']").attr("href");
-          if (pdfLink) {
-            bill.pdf = pdfLink.startsWith("http") ? pdfLink : baseUrl + pdfLink;
-          }
-          return bill;
-        } catch (err) {
-          console.error(`Error fetching ${bill.link}:`, err);
-          return bill;
-        }
-      })
-    );
+    console.log(`Page ${page}: ${paginatedBills.length} bills, hasMore: ${hasMore}`);
 
     return new Response(JSON.stringify({
-      bills: billsWithPdfs,
+      bills: paginatedBills,
       pagination: {
-        currentPage: page,
-        totalPages,
-        totalBills,
-        hasNextPage: page < totalPages,
-        hasPrevPage: page > 1
+        page,
+        limit,
+        total: totalBills,
+        hasMore,
+        totalPages: Math.ceil(totalBills / limit)
       }
     }), {
       headers: { "Content-Type": "application/json" },
     });
-
   } catch (error) {
     console.error("Error scraping bills:", error);
     return new Response(JSON.stringify({ 
       error: "Failed to fetch bills",
       bills: [],
       pagination: {
-        currentPage: 1,
-        totalPages: 0,
-        totalBills: 0,
-        hasNextPage: false,
-        hasPrevPage: false
+        page,
+        limit,
+        total: 0,
+        hasMore: false,
+        totalPages: 0
       }
     }), {
       status: 500,

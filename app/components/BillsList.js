@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef } from "react";
-import Link from "next/link";
 import {
   Search,
   Filter,
@@ -12,8 +11,48 @@ import {
   ExternalLink,
   Database,
   Loader2,
+  Brain,
+  CheckCircle,
 } from "lucide-react";
-import ChatInterface from "./ChatInterface";
+
+// Skeleton component for loading bills
+const BillSkeleton = ({ delay = 0 }) => (
+  <div 
+    className="glass-card p-6 border border-slate-200/50 animate-fade-in-up"
+    style={{ animationDelay: `${delay * 0.1}s` }}
+  >
+    <div className="flex items-start justify-between">
+      <div className="flex-1">
+        {/* Title skeleton */}
+        <div className="h-6 bg-slate-200 rounded-lg mb-3 w-3/4 skeleton-shimmer"></div>
+        
+        {/* Link skeleton */}
+        <div className="space-y-2">
+          <div className="h-4 bg-slate-200 rounded w-full skeleton-shimmer"></div>
+          <div className="h-4 bg-slate-200 rounded w-2/3 skeleton-shimmer"></div>
+        </div>
+        
+        {/* Status skeleton */}
+        <div className="flex items-center space-x-2 mt-3">
+          <div className="w-2 h-2 bg-slate-200 rounded-full skeleton-shimmer"></div>
+          <div className="h-3 bg-slate-200 rounded w-20 skeleton-shimmer"></div>
+        </div>
+      </div>
+      
+      {/* Arrow skeleton */}
+      <div className="w-8 h-8 bg-slate-200 rounded-lg skeleton-shimmer"></div>
+    </div>
+  </div>
+);
+
+// Multiple skeleton bills for initial loading
+const BillsSkeletonList = ({ count = 10 }) => (
+  <div className="space-y-4">
+    {Array.from({ length: count }, (_, i) => (
+      <BillSkeleton key={i} delay={i} />
+    ))}
+  </div>
+);
 
 export default function BillsListUI() {
   const [searchTerm, setSearchTerm] = useState("");
@@ -21,130 +60,129 @@ export default function BillsListUI() {
   const [selectedStatus, setSelectedStatus] = useState("All");
   const [selectedYear, setSelectedYear] = useState("All");
   const [bills, setBills] = useState([]);
+  const [filteredBills, setFilteredBills] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  const [hasNextPage, setHasNextPage] = useState(true);
+  const [hasMore, setHasMore] = useState(true);
   const [totalBills, setTotalBills] = useState(0);
-  const [searchTimeout, setSearchTimeout] = useState(null);
+  const [processingBills, setProcessingBills] = useState(new Set());
+  const [processedBills, setProcessedBills] = useState(new Set());
   
-  const observerRef = useRef();
-  const lastBillElementRef = useRef();
-
-  // Fetch bills from API
-  const fetchBills = useCallback(async (page = 1, search = "", reset = false) => {
-    try {
-      if (page === 1) {
-        setLoading(true);
-      } else {
-        setLoadingMore(true);
+  const observer = useRef();
+  const lastBillElementRef = useCallback(node => {
+    if (loadingMore) return;
+    if (observer.current) observer.current.disconnect();
+    observer.current = new IntersectionObserver(entries => {
+      if (entries[0].isIntersecting && hasMore) {
+        loadMoreBills();
       }
+    });
+    if (node) observer.current.observe(node);
+  }, [loadingMore, hasMore]);
 
-      const params = new URLSearchParams({
-        page: page.toString(),
-        limit: '10',
-        ...(search && { search })
-      });
+  // Fetch bills from API with pagination
+  const fetchBills = async (page = 1, isLoadMore = false) => {
+    try {
+      if (!isLoadMore) setLoading(true);
+      else setLoadingMore(true);
 
-      const res = await fetch(`/api/bills?${params}`);
+      const res = await fetch(`/api/bills?page=${page}&limit=10`);
       const data = await res.json();
       
-      if (reset || page === 1) {
-        setBills(data.bills || []);
-      } else {
-        setBills(prev => [...prev, ...(data.bills || [])]);
+      if (data.bills) {
+        if (isLoadMore) {
+          setBills(prev => [...prev, ...data.bills]);
+        } else {
+          setBills(data.bills);
+        }
+        
+        setHasMore(data.pagination.hasMore);
+        setTotalBills(data.pagination.total);
+        setCurrentPage(data.pagination.page);
       }
-      
-      setHasNextPage(data.pagination?.hasNextPage || false);
-      setTotalBills(data.pagination?.totalBills || 0);
-      setCurrentPage(data.pagination?.currentPage || 1);
-      
     } catch (err) {
       console.error("Failed to fetch bills:", err);
     } finally {
       setLoading(false);
       setLoadingMore(false);
     }
-  }, []);
+  };
 
-  // Initial fetch
-  useEffect(() => {
-    fetchBills(1, searchTerm, true);
-  }, []);
-
-  // Handle search with debouncing
-  useEffect(() => {
-    if (searchTimeout) {
-      clearTimeout(searchTimeout);
+  const loadMoreBills = () => {
+    if (!loadingMore && hasMore) {
+      fetchBills(currentPage + 1, true);
     }
+  };
 
-    const timeout = setTimeout(() => {
-      setCurrentPage(1);
-      fetchBills(1, searchTerm, true);
-    }, 500);
-
-    setSearchTimeout(timeout);
-
-    return () => {
-      if (timeout) clearTimeout(timeout);
-    };
-  }, [searchTerm, fetchBills]);
-
-  // Intersection Observer for infinite scroll
+  // Filter bills based on search term
   useEffect(() => {
-    if (observerRef.current) observerRef.current.disconnect();
-
-    observerRef.current = new IntersectionObserver(
-      (entries) => {
-        const lastEntry = entries[0];
-        if (lastEntry.isIntersecting && hasNextPage && !loadingMore && !loading) {
-          const nextPage = currentPage + 1;
-          fetchBills(nextPage, searchTerm, false);
-        }
-      },
-      { threshold: 0.1 }
+    const filtered = bills.filter((bill) =>
+      bill.title.toLowerCase().includes(searchTerm.toLowerCase())
     );
+    setFilteredBills(filtered);
+  }, [bills, searchTerm]);
 
-    if (lastBillElementRef.current) {
-      observerRef.current.observe(lastBillElementRef.current);
+  // Initial load
+  useEffect(() => {
+    fetchBills(1, false);
+  }, []);
+
+  // Process bill PDF and store in vector database
+  const processBill = async (bill) => {
+    if (!bill.pdf || processingBills.has(bill.id) || processedBills.has(bill.id)) {
+      return;
     }
 
-    return () => {
-      if (observerRef.current) observerRef.current.disconnect();
-    };
-  }, [bills, hasNextPage, loadingMore, loading, currentPage, searchTerm, fetchBills]);
+    setProcessingBills(prev => new Set([...prev, bill.id]));
+
+    try {
+      console.log('Processing bill:', bill.id, bill.title);
+      
+      const response = await fetch('/api/process-bill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          billId: bill.id.toString(),
+          pdfUrl: bill.pdf,
+          title: bill.title,
+        }),
+      });
+
+      console.log('Response status:', response.status);
+      
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error('API error response:', errorText);
+        throw new Error(`HTTP ${response.status}: ${errorText}`);
+      }
+
+      const result = await response.json();
+      console.log('API response:', result);
+      
+      if (result.success) {
+        setProcessedBills(prev => new Set([...prev, bill.id]));
+        console.log(`Bill ${bill.id} processed successfully:`, result);
+        alert(`✅ Bill processed successfully! ${result.chunksStored} chunks stored.`);
+      } else {
+        console.error('Failed to process bill:', result.error);
+        alert(`❌ Failed to process bill: ${result.error}`);
+      }
+    } catch (error) {
+      console.error('Error processing bill:', error);
+      alert(`❌ Error processing bill: ${error.message}`);
+    } finally {
+      setProcessingBills(prev => {
+        const newSet = new Set(prev);
+        newSet.delete(bill.id);
+        return newSet;
+      });
+    }
+  };
 
   const openPRSIndia = () => {
     window.open("https://prsindia.org/billtrack/", "_blank");
   };
-
-  // Loading skeleton component
-  const LoadingSkeleton = () => (
-    <div className="space-y-4">
-      {[...Array(5)].map((_, idx) => (
-        <div key={idx} className="glass-card p-6">
-          <div className="flex items-start justify-between animate-pulse">
-            <div className="flex-1">
-              <div className="h-6 bg-gradient-to-r from-slate-200 via-slate-300 to-slate-200 shimmer rounded-md mb-3 w-3/4"></div>
-              <div className="h-4 bg-gradient-to-r from-slate-200 via-slate-300 to-slate-200 shimmer rounded-md mb-2 w-full"></div>
-              <div className="h-3 bg-gradient-to-r from-slate-200 via-slate-300 to-slate-200 shimmer rounded-md w-1/4"></div>
-            </div>
-            <div className="w-8 h-8 bg-gradient-to-r from-slate-200 via-slate-300 to-slate-200 shimmer rounded-lg"></div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-
-  // Load more indicator
-  const LoadMoreIndicator = () => (
-    <div className="flex justify-center items-center py-8">
-      <div className="flex items-center space-x-2 text-slate-600">
-        <Loader2 size={20} className="animate-spin" />
-        <span className="text-sm">Loading more bills...</span>
-      </div>
-    </div>
-  );
 
   return (
     <div className="flex-1 bg-gradient-to-b from-white/80 to-slate-50/60 backdrop-blur-sm flex flex-col">
@@ -170,11 +208,6 @@ export default function BillsListUI() {
             <div className="flex items-center space-x-2 text-slate-600 text-sm">
               <Database size={16} />
               <span>PRS India Data</span>
-              {totalBills > 0 && (
-                <span className="text-xs bg-slate-200 px-2 py-1 rounded-full">
-                  {totalBills} bills
-                </span>
-              )}
             </div>
             <button
               className="btn-secondary flex items-center space-x-2 px-3 py-2 text-sm"
@@ -199,94 +232,242 @@ export default function BillsListUI() {
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full bg-white/80 border border-slate-300/50 rounded-xl pl-12 pr-4 py-3 text-slate-800 placeholder-slate-500 focus:outline-none focus:border-[#B20F38]/50 focus:ring-2 focus:ring-[#B20F38]/20 transition-all duration-300"
           />
-          {searchTerm && (
-            <div className="absolute right-4 top-1/2 transform -translate-y-1/2">
-              <Loader2 size={16} className="text-slate-400 animate-spin" />
-            </div>
-          )}
         </div>
       </div>
 
       {/* Bills List */}
       <div className="flex-1 overflow-y-auto p-6">
+        {/* Stats */}
+        <div className="mb-6 flex items-center justify-between">
+          <div className="text-sm text-slate-600">
+            {loading ? (
+              <div className="flex items-center space-x-3">
+                <Loader2 size={16} className="animate-spin text-[#B20F38]" />
+                <div className="h-4 bg-slate-200 rounded w-32 skeleton-shimmer"></div>
+              </div>
+            ) : (
+              <span>
+                Showing {filteredBills.length} of {totalBills} bills
+                {searchTerm && ` (filtered by "${searchTerm}")`}
+              </span>
+            )}
+          </div>
+          
+          {/* Progress indicator for loading */}
+          {(loading || loadingMore) && (
+            <div className="flex items-center space-x-2">
+              <div className="w-2 h-2 bg-[#B20F38] rounded-full animate-bounce"></div>
+              <div className="w-2 h-2 bg-[#B20F38] rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></div>
+              <div className="w-2 h-2 bg-[#B20F38] rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
+            </div>
+          )}
+        </div>
+
         {loading ? (
-          <LoadingSkeleton />
-        ) : bills.length === 0 ? (
-          <div className="text-center py-12">
-            <FileText size={48} className="mx-auto text-slate-300 mb-4" />
-            <p className="text-slate-600 text-lg">No bills found</p>
-            <p className="text-slate-500 text-sm">
-              {searchTerm ? "Try adjusting your search terms" : "Loading bills..."}
-            </p>
+          <div className="space-y-6">
+            {/* Loading header with animated pulse */}
+            <div className="flex items-center justify-between mb-6">
+              <div className="flex items-center space-x-3">
+                <div className="w-12 h-4 bg-slate-200 rounded animate-pulse"></div>
+                <div className="w-20 h-4 bg-slate-200 rounded animate-pulse"></div>
+              </div>
+            </div>
+            
+            {/* Skeleton bills list */}
+            <BillsSkeletonList count={10} />
+            
+            {/* Loading indicator at bottom */}
+            <div className="flex items-center justify-center py-8">
+              <div className="flex items-center space-x-3">
+                <Loader2 size={24} className="animate-spin text-[#B20F38]" />
+                <span className="text-slate-600 font-medium">Loading parliamentary bills...</span>
+              </div>
+            </div>
           </div>
         ) : (
           <div className="space-y-4">
-            {bills.map((bill, idx) => (
-              <div
-                key={`${bill.id}-${idx}`}
-                ref={idx === bills.length - 1 ? lastBillElementRef : null}
-                className="fade-in-up"
-              >
-                <Link
-                  href={{
-                    pathname: "../chat",
-                    query: { pdf: bill.pdf },
-                  }}
-                  target="_blank"
-                  className="block"
-                >
-                  <div className="glass-card p-6 hover-lift cursor-pointer group border border-slate-200/50 transition-all duration-300">
-                    <div className="flex items-start justify-between">
-                      <div className="flex-1">
-                        {/* Bill Title */}
-                        <h3 className="text-slate-800 font-bold text-lg mb-2 group-hover:text-[#B20F38] transition-colors">
-                          {bill.title}
-                        </h3>
+            {filteredBills.length === 0 ? (
+              <div className="text-center py-12">
+                <FileText size={48} className="mx-auto text-slate-400 mb-4" />
+                <p className="text-slate-600 text-lg">
+                  {searchTerm ? "No bills found matching your search" : "No bills available"}
+                </p>
+                {searchTerm && (
+                  <p className="text-slate-500 text-sm mt-2">
+                    Try adjusting your search terms
+                  </p>
+                )}
+              </div>
+            ) : (
+              <>
+                {filteredBills.map((bill, idx) => {
+                  const isLastElement = idx === filteredBills.length - 1;
+                  
+                  const handleBillClick = async (e) => {
+                    e.preventDefault();
+                    
+                    // If bill is not processed yet, process it first
+                    if (!processedBills.has(bill.id) && !processingBills.has(bill.id)) {
+                      setProcessingBills(prev => new Set([...prev, bill.id]));
+                      
+                      try {
+                        const response = await fetch('/api/process-bill', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                          },
+                          body: JSON.stringify({
+                            billId: bill.id,
+                            pdfUrl: bill.pdf,
+                            title: bill.title,
+                          }),
+                        });
 
-                        {/* Bill Link */}
-                        <p className="text-slate-600 text-sm leading-relaxed break-all mb-2">
-                          {bill.link}
-                        </p>
-                        
-                        {/* PDF Status */}
-                        {bill.pdf ? (
-                          <div className="flex items-center space-x-1">
-                            <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
-                            <span className="text-xs text-green-600 font-medium">PDF Available</span>
-                          </div>
-                        ) : (
-                          <div className="flex items-center space-x-1">
-                            <div className="w-2 h-2 bg-gray-400 rounded-full"></div>
-                            <span className="text-xs text-gray-500">PDF Not Available</span>
+                        if (response.ok) {
+                          const result = await response.json();
+                          setProcessedBills(prev => new Set([...prev, bill.id]));
+                        }
+                      } catch (error) {
+                        console.error('Error processing bill:', error);
+                      } finally {
+                        setProcessingBills(prev => {
+                          const newSet = new Set(prev);
+                          newSet.delete(bill.id);
+                          return newSet;
+                        });
+                      }
+                    }
+                    
+                    // Open chat page
+                    const chatUrl = `/chat?pdf=${encodeURIComponent(bill.pdf)}&title=${encodeURIComponent(bill.title)}&id=${bill.id}`;
+                    window.open(chatUrl, '_blank');
+                  };
+                  
+                  return (
+                    <div
+                      key={`${bill.id}-${idx}`}
+                      onClick={handleBillClick}
+                      className="block animate-fade-in-up cursor-pointer"
+                      style={{ animationDelay: `${(idx % 10) * 0.05}s` }}
+                      ref={isLastElement ? lastBillElementRef : null}
+                    >
+                      <div className="glass-card p-6 hover-lift cursor-pointer group border border-slate-200/50 transition-all duration-300 relative">
+                        {/* Processing overlay */}
+                        {processingBills.has(bill.id) && (
+                          <div className="absolute inset-0 bg-white/80 backdrop-blur-sm rounded-2xl flex items-center justify-center z-10">
+                            <div className="flex items-center space-x-3">
+                              <Loader2 size={20} className="animate-spin text-[#B20F38]" />
+                              <span className="text-[#B20F38] font-medium">Processing bill...</span>
+                            </div>
                           </div>
                         )}
-                      </div>
+                        
+                        <div className="flex items-start justify-between">
+                          <div className="flex-1">
+                            {/* Bill Title */}
+                            <h3 className="text-slate-800 font-bold text-lg mb-2 group-hover:text-[#B20F38] transition-colors">
+                              {bill.title}
+                            </h3>
 
-                      {/* Action Arrow */}
-                      <div className="w-8 h-8 bg-gradient-to-r from-[#B20F38]/20 to-[#8A0C2D]/20 rounded-lg flex items-center justify-center group-hover:from-[#B20F38]/30 group-hover:to-[#8A0C2D]/30 transition-all duration-200">
-                        <ArrowRight
-                          size={16}
-                          className="text-[#B20F38] group-hover:translate-x-1 transition-transform"
-                        />
+                            {/* Bill Link */}
+                            <p className="text-slate-600 text-sm leading-relaxed break-all mb-3">
+                              {bill.link}
+                            </p>
+
+                            {/* Status and Actions Row */}
+                            <div className="flex items-center justify-between">
+                              {/* PDF Status */}
+                              {bill.pdf ? (
+                                <div className="flex items-center space-x-2">
+                                  <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                                  <span className="text-green-600 text-xs font-medium">PDF Available</span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center space-x-2">
+                                  <div className="w-2 h-2 bg-orange-500 rounded-full animate-pulse"></div>
+                                  <span className="text-orange-600 text-xs font-medium">No PDF Found</span>
+                                </div>
+                              )}
+
+                              {/* Process Button */}
+                              {bill.pdf && (
+                                <button
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    processBill(bill);
+                                  }}
+                                  disabled={processingBills.has(bill.id) || processedBills.has(bill.id)}
+                                  className={`flex items-center space-x-1 px-3 py-1 rounded-full text-xs font-medium transition-all ${
+                                    processedBills.has(bill.id)
+                                      ? 'bg-green-100 text-green-700 cursor-default'
+                                      : processingBills.has(bill.id)
+                                      ? 'bg-blue-100 text-blue-700 cursor-wait'
+                                      : 'bg-[#B20F38]/10 text-[#B20F38] hover:bg-[#B20F38]/20 cursor-pointer'
+                                  }`}
+                                >
+                                  {processedBills.has(bill.id) ? (
+                                    <>
+                                      <CheckCircle size={12} />
+                                      <span>Ready for Chat</span>
+                                    </>
+                                  ) : processingBills.has(bill.id) ? (
+                                    <>
+                                      <Loader2 size={12} className="animate-spin" />
+                                      <span>Processing...</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Brain size={12} />
+                                      <span>Process Bill</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Action Arrow */}
+                          <div className="w-8 h-8 bg-gradient-to-r from-[#B20F38]/20 to-[#8A0C2D]/20 rounded-lg flex items-center justify-center group-hover:from-[#B20F38]/30 group-hover:to-[#8A0C2D]/30 transition-all duration-200 ml-4">
+                            <ArrowRight
+                              size={16}
+                              className="text-[#B20F38] group-hover:translate-x-1 transition-transform"
+                            />
+                          </div>
+                        </div>
                       </div>
                     </div>
+                  );
+                })}
+
+                {/* Load More Indicator */}
+                {loadingMore && (
+                  <div className="space-y-4">
+                    {/* Loading indicator */}
+                    <div className="flex items-center justify-center py-6">
+                      <div className="flex items-center space-x-3">
+                        <Loader2 size={24} className="animate-spin text-[#B20F38]" />
+                        <span className="text-slate-600 font-medium">Loading more bills...</span>
+                      </div>
+                    </div>
+                    
+                    {/* Skeleton placeholder for upcoming bills */}
+                    <BillsSkeletonList count={5} />
                   </div>
-                </Link>
-              </div>
-            ))}
-            
-            {/* Load More Indicator */}
-            {loadingMore && <LoadMoreIndicator />}
-            
-            {/* End of List Message */}
-            {!hasNextPage && bills.length > 0 && (
-              <div className="text-center py-8">
-                <div className="inline-flex items-center space-x-2 text-slate-500 text-sm">
-                  <div className="w-2 h-2 bg-slate-400 rounded-full"></div>
-                  <span>You've reached the end of the list</span>
-                  <div className="w-2 h-2 bg-slate-400 rounded-full"></div>
-                </div>
-              </div>
+                )}
+
+                {/* End of List Indicator */}
+                {!hasMore && bills.length > 0 && (
+                  <div className="text-center py-8">
+                    <div className="inline-flex items-center space-x-2 px-4 py-2 bg-slate-100 rounded-full">
+                      <FileText size={16} className="text-slate-500" />
+                      <span className="text-slate-600 text-sm font-medium">
+                        You've reached the end of all bills
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
