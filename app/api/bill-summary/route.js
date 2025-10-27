@@ -16,7 +16,7 @@ export async function GET(request) {
     const index = getIndex();
     
     const searchResults = await index.query({
-      vector: new Array(768).fill(0), // dummy vector
+      vector: new Array(768).fill(0),
       topK: 1,
       filter: { billId: { "$eq": billId } },
       includeMetadata: true,

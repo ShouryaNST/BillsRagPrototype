@@ -40,7 +40,14 @@ export async function GET(request) {
 
         const pdfLink = $$("a[href$='.pdf']").attr("href");
         if (pdfLink) {
-          bill.pdf = pdfLink.startsWith("http") ? pdfLink : baseUrl + pdfLink;
+          if (pdfLink.startsWith("http")) {
+            bill.pdf = pdfLink;
+          } else if (pdfLink.startsWith("/")) {
+            bill.pdf = baseUrl + pdfLink;
+          } else {
+            bill.pdf = baseUrl + "/" + pdfLink;
+          }
+          console.log(`PDF URL for bill ${bill.id}: ${bill.pdf}`);
         }
       } catch (err) {
         console.error(`Error fetching ${bill.link}:`, err);
